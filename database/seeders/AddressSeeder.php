@@ -6,7 +6,7 @@ use Illuminate\Database\Seeder;
 use OpenSpout\Common\Exception\IOException;
 use OpenSpout\Common\Exception\UnsupportedTypeException;
 use OpenSpout\Reader\Exception\ReaderNotOpenedException;
-use Rap2hpoutre\FastExcel\FastExcel;
+use OpenSpout\Reader\XLSX\Reader;
 use Yajra\Address\Entities\Barangay;
 use Yajra\Address\Entities\City;
 use Yajra\Address\Entities\Province;
@@ -31,60 +31,93 @@ class AddressSeeder extends Seeder
 
         $this->command->info(sprintf('Parsing PSA official PSGC publication (%s).', $publication));
 
-        /** @scrutinizer ignore-call */
-        @(new FastExcel)
-            ->sheet($sheet)
-            ->import($publication, function ($line) use (&$regions, &$provinces, &$cities, &$barangays) {
-                $attributes = [];
-                $attributes['code'] = $line['10-digit PSGC'];
-                $attributes['correspondence_code'] = $line['Correspondence Code'];
-                $attributes['name'] = trim($line['Name']);
-                $attributes['region_id'] = substr($attributes['code'], 0, 2);
-                $geographicLevel = $line['Geographic Level'];
-                $cityClass = $line['City Class'];
+        $reader = new Reader;
+        $reader->open($publication);
 
-                if ($this->hasOwnProvince($geographicLevel, $attributes['region_id'], $cityClass)) {
-                    $attributes['province_id'] = substr($attributes['code'], 0, 5);
-                    $name = trim($line['Name']);
+        try {
+            foreach ($reader->getSheetIterator() as $number => $sheetItem) {
+                $matches = is_numeric($sheet)
+                    ? $number === (int) $sheet
+                    : $sheetItem->getName() === $sheet;
 
-                    $provinces[] = [...$attributes, 'name' => $name];
+                if (! $matches) {
+                    continue;
                 }
 
-                switch ($geographicLevel) {
-                    case 'Reg':
-                        $regions[] = $attributes;
-                        break;
+                $headerRow = null;
+                foreach ($sheetItem->getRowIterator() as $row) {
+                    $rowData = $row->toArray();
 
-                    case 'Dist':
-                    case 'Prov':
-                    case '':
+                    if ($headerRow === null) {
+                        $headerRow = $rowData;
+
+                        continue;
+                    }
+
+                    $width = count($headerRow);
+                    if (count($rowData) !== $width) {
+                        $rowData = array_pad(array_slice($rowData, 0, $width), $width, '');
+                    }
+
+                    /** @var array<string, string> $line */
+                    $line = array_combine($headerRow, $rowData);
+
+                    $attributes = [];
+                    $attributes['code'] = $line['10-digit PSGC'];
+                    $attributes['correspondence_code'] = $line['Correspondence Code'];
+                    $attributes['name'] = trim($line['Name']);
+                    $attributes['region_id'] = substr($attributes['code'], 0, 2);
+                    $geographicLevel = $line['Geographic Level'];
+                    $cityClass = $line['City Class'];
+
+                    if ($this->hasOwnProvince($geographicLevel, $attributes['region_id'], $cityClass)) {
                         $attributes['province_id'] = substr($attributes['code'], 0, 5);
+                        $name = trim($line['Name']);
 
-                        $provinces[] = $attributes;
-                        break;
+                        $provinces[] = [...$attributes, 'name' => $name];
+                    }
 
-                    case 'Bgy':
-                        $attributes['province_id'] = substr($attributes['code'], 0, 5);
-                        $attributes['city_id'] = substr($attributes['code'], 0, 7);
-
-                        $barangays[] = $attributes;
-                        break;
-
-                    default: // City, SubMun, Mun
-                        // Do not insert City of Manila
-                        if ($attributes['code'] === '1380600000') {
+                    switch ($geographicLevel) {
+                        case 'Reg':
+                            $regions[] = $attributes;
                             break;
-                        }
 
-                        $attributes['province_id'] = substr($attributes['code'], 0, 5);
-                        $attributes['city_id'] = substr($attributes['code'], 0, 7);
+                        case 'Dist':
+                        case 'Prov':
+                        case '':
+                            $attributes['province_id'] = substr($attributes['code'], 0, 5);
 
-                        $name = str_replace('City of ', '', $attributes['name']);
+                            $provinces[] = $attributes;
+                            break;
 
-                        $cities[] = [...$attributes, 'name' => $name];
-                        break;
+                        case 'Bgy':
+                            $attributes['province_id'] = substr($attributes['code'], 0, 5);
+                            $attributes['city_id'] = substr($attributes['code'], 0, 7);
+
+                            $barangays[] = $attributes;
+                            break;
+
+                        default: // City, SubMun, Mun
+                            // Do not insert City of Manila
+                            if ($attributes['code'] === '1380600000') {
+                                break;
+                            }
+
+                            $attributes['province_id'] = substr($attributes['code'], 0, 5);
+                            $attributes['city_id'] = substr($attributes['code'], 0, 7);
+
+                            $name = str_replace('City of ', '', $attributes['name']);
+
+                            $cities[] = [...$attributes, 'name' => $name];
+                            break;
+                    }
                 }
-            });
+
+                break;
+            }
+        } finally {
+            $reader->close();
+        }
 
         $this->command->info(sprintf('Seeding %s regions.', count($regions)));
         $region = config('address.models.region', Region::class);

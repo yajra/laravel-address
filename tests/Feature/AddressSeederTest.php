@@ -1,5 +1,7 @@
 <?php
 
+use OpenSpout\Common\Entity\Row;
+use OpenSpout\Writer\XLSX\Writer;
 use Yajra\Address\Entities\Barangay;
 use Yajra\Address\Entities\City;
 use Yajra\Address\Entities\Province;
@@ -67,3 +69,44 @@ test('PSGC 1Q-2026 seed matches national summary', function () use ($perRegionBa
 
     expect(Barangay::whereRaw('LENGTH(code) != 10')->count())->toBe(0);
 });
+
+test('seeds the configured publication worksheet', function (int|string $sheet, array $trailingCells) {
+    $publication = tempnam(sys_get_temp_dir(), 'psgc');
+
+    try {
+        $writer = new Writer;
+        $writer->openToFile($publication);
+        $writer->addRow(Row::fromValues(['Notes']));
+        $writer->addNewSheetAndMakeItCurrent()->setName('PSGC');
+        $writer->addRow(Row::fromValues(['10-digit PSGC', 'Name', 'Correspondence Code', 'Geographic Level', 'City Class']));
+        $writer->addRow(Row::fromValues(['0100000000', 'Region I', '010000000', 'Reg', ...$trailingCells]));
+        $writer->close();
+
+        // Without a worksheet dimension, OpenSpout returns each row at its own width.
+        $archive = new ZipArchive;
+        $archive->open($publication);
+        $path = 'xl/worksheets/sheet2.xml';
+        $xml = $archive->getFromName($path);
+        $archive->addFromString($path, preg_replace('/<dimension\b[^>]*\/>/', '', $xml));
+        $archive->close();
+
+        $this->app['config']->set('address.publication.path', $publication);
+        $this->app['config']->set('address.publication.sheet', $sheet);
+        $this->loadMigrationsFrom(realpath(__DIR__.'/../../database/migrations'));
+        $this->seed(AddressSeeder::class);
+
+        $this->assertDatabaseHas('regions', [
+            'code' => '0100000000',
+            'name' => 'Region I',
+            'correspondence_code' => '010000000',
+            'region_id' => '01',
+        ]);
+    } finally {
+        unlink($publication);
+    }
+})->with([
+    'sheet name' => ['PSGC', ['']],
+    'numeric string' => ['2', ['']],
+    'missing trailing cell' => [2, []],
+    'extra trailing cell' => [2, ['', 'extra']],
+]);

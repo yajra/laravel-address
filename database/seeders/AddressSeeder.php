@@ -34,19 +34,29 @@ class AddressSeeder extends Seeder
         $reader = new Reader;
         $reader->open($publication);
 
-        foreach ($reader->getSheetIterator() as $sheetItem) {
-            if ($sheetItem->getIndex() === ($sheet - 1)) {
-                $isFirstRow = true;
-                $headerRow = [];
+        try {
+            foreach ($reader->getSheetIterator() as $number => $sheetItem) {
+                $matches = is_numeric($sheet)
+                    ? $number === (int) $sheet
+                    : $sheetItem->getName() === $sheet;
 
+                if (! $matches) {
+                    continue;
+                }
+
+                $headerRow = null;
                 foreach ($sheetItem->getRowIterator() as $row) {
                     $rowData = $row->toArray();
 
-                    if ($isFirstRow) {
+                    if ($headerRow === null) {
                         $headerRow = $rowData;
-                        $isFirstRow = false;
 
                         continue;
+                    }
+
+                    $width = count($headerRow);
+                    if (count($rowData) !== $width) {
+                        $rowData = array_pad(array_slice($rowData, 0, $width), $width, '');
                     }
 
                     /** @var array<string, string> $line */
@@ -105,9 +115,9 @@ class AddressSeeder extends Seeder
 
                 break;
             }
+        } finally {
+            $reader->close();
         }
-
-        $reader->close();
 
         $this->command->info(sprintf('Seeding %s regions.', count($regions)));
         $region = config('address.models.region', Region::class);
